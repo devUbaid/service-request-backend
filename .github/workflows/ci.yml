@@ -1,0 +1,58 @@
+name: CI
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          # Test database, no password needed.
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: service_requests_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres@localhost:5432/postgres
+      TEST_DATABASE_URL: postgres://postgres@localhost:5432/service_requests_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Generate throwaway secrets
+        run: |
+          echo "JWT_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          echo "SEED_PASSWORD=$(openssl rand -hex 8)" >> "$GITHUB_ENV"
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+
+  # Runs the Docker steps from the README.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Create .env with temporary values
+        run: |
+          PASS=$(openssl rand -hex 16)
+          cp .env.example .env
+          sed -i "s/YOUR_PASSWORD/$PASS/g" .env
+          sed -i "s/5432\/service_requests_test/5433\/service_requests_test/" .env
+          sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" .env
+          sed -i "s/^SEED_PASSWORD=.*/SEED_PASSWORD=$(openssl rand -hex 8)/" .env
+          sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$PASS/" .env
+      - run: docker compose up -d --wait
+      - run: npm run db:migrate
+      - run: npm run db:seed
+      - run: npm test
