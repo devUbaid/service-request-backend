@@ -2,10 +2,15 @@ import { spawnSync } from 'node:child_process';
 import { INestApplication } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
+import {
+  DATABASE_MARKERS,
+  testDatabaseTarget,
+  verifyDatabase,
+} from '../src/database/database-safety';
 import { runSeed } from '../src/database/run-seed';
 import { SEED_USERS } from '../src/database/seed-users';
 import globalSetup from './global-setup';
-import { createApp, database, resetDatabase } from './helpers';
+import { assertTestDatabase, createApp, database, resetDatabase } from './helpers';
 
 // Row count and checksum of every table, read without any write access.
 async function snapshot(connectionString: string) {
@@ -50,19 +55,30 @@ describe('Database seeding', () => {
     await resetDatabase(app);
   });
   afterAll(() => app.close());
-  beforeEach(async () => {
-    await database(app).execute(sql`TRUNCATE service_requests, users`);
-  });
+
+  // Checks the connection first, then deletes.
+  const emptyTables = async () => {
+    const db = database(app);
+    await assertTestDatabase(db);
+    await db.execute(sql`TRUNCATE service_requests, users`);
+  };
+  beforeEach(emptyTables);
 
   const userCount = async () => {
     const { rows } = await database(app).execute(sql`SELECT count(*)::int AS total FROM users`);
     return rows[0].total;
   };
 
-  const mark = async (kind: 'development' | 'test') => {
-    const name = sql.identifier(new URL(testUrl()).pathname.slice(1));
-    const value = sql.raw(`'service-requests:${kind}'`);
-    await database(app).execute(sql`COMMENT ON DATABASE ${name} IS ${value}`);
+  // Changes the marker only on the test database, checked by name, user and current marker.
+  const mark = async (from: 'development' | 'test', to: 'development' | 'test') => {
+    const db = database(app);
+    const target = testDatabaseTarget(process.env);
+    await verifyDatabase((text) => db.execute(sql.raw(text)), {
+      ...target,
+      marker: DATABASE_MARKERS[from],
+    });
+    const name = sql.identifier(target.database);
+    await db.execute(sql`COMMENT ON DATABASE ${name} IS ${sql.raw(`'${DATABASE_MARKERS[to]}'`)}`);
   };
 
   it.each(['production', 'staging', 'prod', 'Development', '', undefined])(
@@ -92,13 +108,13 @@ describe('Database seeding', () => {
   });
 
   it('adds the users to a development database, and can run again', async () => {
-    await mark('development');
+    await mark('test', 'development');
     try {
       await runSeed(developmentEnv());
       await runSeed(developmentEnv());
       expect(await userCount()).toBe(SEED_USERS.length);
     } finally {
-      await mark('test');
+      await mark('development', 'test');
     }
   });
 
@@ -117,6 +133,17 @@ describe('Database seeding', () => {
     const short = env({ NODE_ENV: 'test', SEED_PASSWORD: 'short' });
     await expect(runSeed(short)).rejects.toThrow('at least 8 characters');
     expect(await userCount()).toBe(0);
+  });
+
+  it('empties no tables when the environment is unsafe', async () => {
+    await runSeed(env({ NODE_ENV: 'test' }));
+    process.env.NODE_ENV = 'production';
+    try {
+      await expect(emptyTables()).rejects.toThrow('NODE_ENV');
+    } finally {
+      process.env.NODE_ENV = 'test';
+    }
+    expect(await userCount()).toBe(SEED_USERS.length);
   });
 
   it('leaves the development database unchanged when tests wipe and seed', async () => {

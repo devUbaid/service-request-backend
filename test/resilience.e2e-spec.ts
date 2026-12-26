@@ -1,7 +1,20 @@
 import { INestApplication } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
+import { verifyTestDatabase } from '../src/database/database-safety';
 import { assertTestDatabase, createApp, database, http, password, resetDatabase } from './helpers';
+
+// A second connection, checked before it may close other connections.
+async function withTestClient(run: (client: Client) => Promise<void>) {
+  const client = new Client({ connectionString: process.env.TEST_DATABASE_URL });
+  await client.connect();
+  try {
+    await verifyTestDatabase((text) => client.query(text), process.env);
+    await run(client);
+  } finally {
+    await client.end();
+  }
+}
 
 describe('Resilience', () => {
   let app: INestApplication;
@@ -20,14 +33,13 @@ describe('Resilience', () => {
 
     // Same as a database restart.
     await assertTestDatabase(database(app));
-    const admin = new Client({ connectionString: process.env.TEST_DATABASE_URL });
-    await admin.connect();
-    const dropped = await admin.query(
-      `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-       WHERE datname = current_database() AND usename = current_user AND pid <> pg_backend_pid()`,
-    );
-    await admin.end();
-    expect(dropped.rowCount).toBeGreaterThan(0);
+    await withTestClient(async (admin) => {
+      const dropped = await admin.query(
+        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+         WHERE datname = current_database() AND usename = current_user AND pid <> pg_backend_pid()`,
+      );
+      expect(dropped.rowCount).toBeGreaterThan(0);
+    });
     await new Promise((resolve) => setTimeout(resolve, 200));
 
     await login().expect(200);
@@ -35,19 +47,34 @@ describe('Resilience', () => {
 
   it('survives losing a connection in the middle of a transaction', async () => {
     await assertTestDatabase(database(app));
-    const admin = new Client({ connectionString: process.env.TEST_DATABASE_URL });
-    await admin.connect();
-
-    const transaction = database(app).transaction(async (tx) => {
-      const { rows } = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
-      await admin.query('SELECT pg_terminate_backend($1)', [rows[0].pid]);
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      await tx.execute(sql`SELECT 1`);
+    let closed: number | null = 0;
+    await withTestClient(async (admin) => {
+      const transaction = database(app).transaction(async (tx) => {
+        const { rows } = await tx.execute(sql`SELECT pg_backend_pid() AS pid`);
+        const result = await admin.query(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+           WHERE pid = $1 AND datname = current_database() AND usename = current_user`,
+          [rows[0].pid],
+        );
+        closed = result.rowCount;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await tx.execute(sql`SELECT 1`);
+      });
+      await expect(transaction).rejects.toThrow();
     });
-
-    await expect(transaction).rejects.toThrow();
-    await admin.end();
+    expect(closed).toBe(1);
     await login().expect(200);
+  });
+
+  it('closes no connections when the environment is unsafe', async () => {
+    const terminate = jest.fn();
+    process.env.NODE_ENV = 'production';
+    try {
+      await expect(withTestClient(terminate)).rejects.toThrow('NODE_ENV');
+    } finally {
+      process.env.NODE_ENV = 'test';
+    }
+    expect(terminate).not.toHaveBeenCalled();
   });
 
   it('limits how long a query or an open transaction can hold a connection', async () => {

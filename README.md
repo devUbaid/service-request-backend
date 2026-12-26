@@ -35,8 +35,7 @@ COMMENT ON DATABASE service_requests_test IS 'service-requests:test';
 and the second in `TEST_DATABASE_URL`, change the test URL port to `5433`, then run
 `docker compose up -d --wait`.
 
-If you set up this project before, drop the old test database first. For an old Docker volume, run
-`docker compose down -v` (this deletes its data).
+If you set up this project before, follow [Updating an older setup](#updating-an-older-setup) first.
 
 Then run:
 
@@ -47,6 +46,36 @@ npm run start:dev
 ```
 
 The app runs on http://localhost:3000.
+
+## Updating an older setup
+
+Your development data is kept. Only the test database is replaced, and it holds only test data.
+
+In `.env`, add `NODE_ENV=development` and change `TEST_DATABASE_URL` to use the `sr_test` user (see
+`.env.example`).
+
+**Local PostgreSQL** (run in `psql` as admin):
+
+```sql
+-- Development database: settings only, no data is changed.
+COMMENT ON DATABASE service_requests IS 'service-requests:development';
+REVOKE CONNECT ON DATABASE service_requests FROM PUBLIC;
+
+-- Test database: deleted and created again.
+DROP DATABASE service_requests_test;
+CREATE ROLE sr_test LOGIN PASSWORD 'your-test-password';
+CREATE DATABASE service_requests_test OWNER sr_test;
+COMMENT ON DATABASE service_requests_test IS 'service-requests:test';
+```
+
+**Docker:** also add `TEST_DB_PASSWORD` to `.env`. These commands replace only the `db-test` container
+and its data, then mark the development database:
+
+```bash
+docker compose rm --stop --force --volumes db-test
+docker compose up -d --wait
+docker compose exec db psql -U sr_app -d service_requests -c "COMMENT ON DATABASE service_requests IS 'service-requests:development'" -c "REVOKE CONNECT ON DATABASE service_requests FROM PUBLIC"
+```
 
 ## Test users
 
