@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { verifyTestDatabase } from '../src/database/database-safety';
 import { Database, DRIZZLE } from '../src/database/database.module';
 import { seedUsers } from '../src/database/seed-users';
 
@@ -19,8 +20,13 @@ export async function createApp(): Promise<INestApplication> {
 
 export const database = (app: INestApplication) => app.get<Database>(DRIZZLE);
 
+// Checks the connection that is about to delete data.
+export const assertTestDatabase = (db: Database) =>
+  verifyTestDatabase((text) => db.execute(sql.raw(text)), process.env);
+
 export async function resetDatabase(app: INestApplication) {
   const db = database(app);
+  await assertTestDatabase(db);
   await db.execute(sql`TRUNCATE service_requests, users`);
   await seedUsers(db, password(), 4);
 }

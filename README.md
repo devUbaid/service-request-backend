@@ -14,7 +14,7 @@ cp .env.example .env
 ```
 
 Fill the empty values in `.env`. `JWT_SECRET` needs at least 32 characters and `SEED_PASSWORD` at
-least 8.
+least 8. Keep `NODE_ENV=development`.
 
 Create the databases in one of these ways.
 
@@ -23,11 +23,20 @@ Create the databases in one of these ways.
 ```sql
 CREATE ROLE sr_app LOGIN PASSWORD 'your-password';
 CREATE DATABASE service_requests OWNER sr_app;
-CREATE DATABASE service_requests_test OWNER sr_app;
+REVOKE CONNECT ON DATABASE service_requests FROM PUBLIC;
+COMMENT ON DATABASE service_requests IS 'service-requests:development';
+
+CREATE ROLE sr_test LOGIN PASSWORD 'your-test-password';
+CREATE DATABASE service_requests_test OWNER sr_test;
+COMMENT ON DATABASE service_requests_test IS 'service-requests:test';
 ```
 
-**Docker:** set `POSTGRES_PASSWORD` in `.env`, use it in both database URLs, change the test URL port
-to `5433`, then run `docker compose up -d --wait`.
+**Docker:** set `POSTGRES_PASSWORD` and `TEST_DB_PASSWORD` in `.env`. Use the first in `DATABASE_URL`
+and the second in `TEST_DATABASE_URL`, change the test URL port to `5433`, then run
+`docker compose up -d --wait`.
+
+If you set up this project before, drop the old test database first. For an old Docker volume, run
+`docker compose down -v` (this deletes its data).
 
 Then run:
 
@@ -47,6 +56,9 @@ The password is the `SEED_PASSWORD` from your `.env`.
 - Providers: `provider1@example.com`, `provider2@example.com`, `provider3@example.com`
 
 Providers are unavailable at the start.
+
+`npm run db:seed` works only when `NODE_ENV` is `development` (seeds `DATABASE_URL`) or `test` (seeds
+`TEST_DATABASE_URL`). It is blocked in every other case.
 
 ## API
 
@@ -112,6 +124,14 @@ npm test
 
 Tests run on the real test database. **All data in it is deleted on every run.**
 
+Before anything is deleted, all of these are checked:
+
+- `NODE_ENV` is `test`.
+- `TEST_DATABASE_URL` is a local server, has a port, ends with `_test` and has no extra parameters.
+- Its database and user are different from the ones in `DATABASE_URL`.
+- The connected database is the expected one and is marked `service-requests:test`.
+- The user is not a superuser and cannot connect to the development database.
+
 They cover creating and accepting a request, two providers accepting together, one active request per
 provider, access by other users, wrong status changes, nearby providers and logging.
 
@@ -131,3 +151,7 @@ provider, access by other users, wrong status changes, nearby providers and logg
 - Nearby search checks every available provider. PostGIS with an index would be needed at large scale.
 - A saved location never expires.
 - Redis and WebSockets are not added.
+
+## AI Tools Usage Disclosure
+
+ChatGPT was used as a supporting tool for planning, speeding up development, improving code quality, and assisting with testing.

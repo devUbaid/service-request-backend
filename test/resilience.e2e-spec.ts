@@ -1,7 +1,7 @@
 import { INestApplication } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
-import { createApp, database, http, password, resetDatabase } from './helpers';
+import { assertTestDatabase, createApp, database, http, password, resetDatabase } from './helpers';
 
 describe('Resilience', () => {
   let app: INestApplication;
@@ -19,11 +19,12 @@ describe('Resilience', () => {
     await login().expect(200);
 
     // Same as a database restart.
+    await assertTestDatabase(database(app));
     const admin = new Client({ connectionString: process.env.TEST_DATABASE_URL });
     await admin.connect();
     const dropped = await admin.query(
       `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-       WHERE datname = current_database() AND pid <> pg_backend_pid()`,
+       WHERE datname = current_database() AND usename = current_user AND pid <> pg_backend_pid()`,
     );
     await admin.end();
     expect(dropped.rowCount).toBeGreaterThan(0);
@@ -33,6 +34,7 @@ describe('Resilience', () => {
   });
 
   it('survives losing a connection in the middle of a transaction', async () => {
+    await assertTestDatabase(database(app));
     const admin = new Client({ connectionString: process.env.TEST_DATABASE_URL });
     await admin.connect();
 

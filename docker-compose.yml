@@ -10,6 +10,7 @@ services:
       - '127.0.0.1:5432:5432'
     volumes:
       - db-data:/var/lib/postgresql/data
+      - ./db/init-dev.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U sr_app -d service_requests']
       interval: 3s
@@ -18,13 +19,15 @@ services:
   db-test:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: sr_app
+      # Admin account. Tests use sr_test, which init-test.sql creates.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      POSTGRES_DB: service_requests_test
+      TEST_DB_PASSWORD: ${TEST_DB_PASSWORD:?set TEST_DB_PASSWORD in .env}
+    volumes:
+      - ./db/init-test.sql:/docker-entrypoint-initdb.d/init.sql:ro
     ports:
       - '127.0.0.1:5433:5432'
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U sr_app -d service_requests_test']
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U sr_test -d service_requests_test']
       interval: 3s
       retries: 20
 

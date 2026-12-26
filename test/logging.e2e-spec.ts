@@ -8,6 +8,7 @@ import { configureApp } from '../src/app.setup';
 import { logStream } from '../src/logging/logger.config';
 import {
   actor,
+  assertTestDatabase,
   availableProvider,
   createRequest,
   database,
@@ -85,6 +86,7 @@ describe('Structured logging', () => {
 
   it('logs why a query failed, without the values sent to it', async () => {
     const db = database(app);
+    await assertTestDatabase(db);
     await db.execute(sql`ALTER TABLE users RENAME COLUMN location_lat TO moved`);
     try {
       const res = await http(app)
